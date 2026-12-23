@@ -1,0 +1,24 @@
+{
+  "name": "gangway-line",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "A phone line for seafarers: call before you pay a ship-crew agent.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "phone": "node --env-file-if-exists=.env tools/phone.mjs",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "twilio-agent-connect": "^2.8.0"
+  },
+  "devDependencies": {
+    "twilio": "5.13.1",
+    "ws": "^8.23.4"
+  }
+}
