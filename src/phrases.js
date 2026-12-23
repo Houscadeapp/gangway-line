@@ -1,6 +1,6 @@
 // Words the line says by itself, without the model: the greeting, keypad answers and
 // what to say when something breaks. They keep working if the model is down.
-import { COPY, agentByKey } from "./register.js";
+import { COPY, agentByKey, describe } from "./register.js";
 import { sayDigits } from "./spoken.js";
 
 export const GREETING = "Gangway Line. I am an AI assistant for seafarers. Before you pay an agent, tell me the agent's name, or type their licence number and press hash. आप हिंदी में भी बात कर सकते हैं।";
@@ -85,6 +85,43 @@ export function keypadAnswer(sheet, judgement, language, canTalk = true) {
     if (agency.standing !== "valid") return [w.stop, status, w.dont].join(" ");
     if (judgement.verdict === "stop") return [status, w.stillStop].join(" ");
     return [status, w.notProof, canTalk && !sheet.facts.money_asked ? w.askMoney : w.neverPay].join(" ");
+  };
+  return language ? say(language) : `${say("en")} ${say("hi")}`;
+}
+
+const OFFICE = {
+  en: {
+    ready: "Hello, this is Gangway Line, with the answer you asked for. Press 1, or say yes, to hear it.",
+    phoned: (n) => `I phoned the office of ${n}.`,
+    confirmed: (p) => `They said ${p} works there and the job is theirs. That is one person's word on the phone. Get the ship's name and the agreement in writing, and do not pay anyone for the job.`,
+    person_unknown: (p) => `They said nobody called ${p} works there.`,
+    job_not_theirs: () => "They said this job is not theirs.",
+    not_sure: (p) => `They could not say for sure if ${p} works there and if the job is theirs. Do not pay. Phone the office yourself, on the number on the official list, not a number the agent gave you.`,
+    no_answer: () => "I could not get an answer from them. Do not pay. Phone the office yourself, on the number on the official list, not a number the agent gave you.",
+  },
+  hi: {
+    ready: "नमस्ते, गैंगवे लाइन से आपके सवाल का जवाब है। सुनने के लिए 1 दबाइए, या हाँ बोलिए।",
+    phoned: (n) => `मैंने ${n} के ऑफ़िस में फ़ोन किया।`,
+    confirmed: (p) => `उन्होंने कहा कि ${p} वहाँ काम करते हैं और यह नौकरी उनकी है। यह फ़ोन पर एक व्यक्ति की कही बात है। जहाज़ का नाम और एग्रीमेंट लिखित में लीजिए, और नौकरी के लिए किसी को पैसे मत दीजिए।`,
+    person_unknown: (p) => `उन्होंने कहा कि ${p} नाम का कोई वहाँ काम नहीं करता।`,
+    job_not_theirs: () => "उन्होंने कहा कि यह नौकरी उनकी नहीं है।",
+    not_sure: (p) => `वे पक्का नहीं बता सके कि ${p} वहाँ काम करते हैं या नहीं, और नौकरी उनकी है या नहीं। पैसे मत दीजिए। सरकारी सूची में दिए नंबर पर ऑफ़िस को ख़ुद फ़ोन कीजिए, एजेंट के दिए नंबर पर नहीं।`,
+    no_answer: () => "मुझे उनसे जवाब नहीं मिला। पैसे मत दीजिए। सरकारी सूची में दिए नंबर पर ऑफ़िस को ख़ुद फ़ोन कीजिए, एजेंट के दिए नंबर पर नहीं।",
+  },
+};
+
+/** The first words of the call back. The answer itself waits until someone is listening. */
+export const callbackGreeting = (language) => (language ? OFFICE[language].ready : `${OFFICE.en.ready} ${OFFICE.hi.ready}`);
+
+/** What the agency's office said, for the seafarer. */
+export function officeAnswer(sheet, judgement, language) {
+  const { outcome, person } = sheet.office;
+  const say = (lang) => {
+    const w = OFFICE[lang];
+    const f = FOUND[lang];
+    const words = [w.phoned(describe(agentByKey(sheet.office.key), sheet.today).say_name), w[outcome](person)];
+    if (outcome === "person_unknown" || outcome === "job_not_theirs") return [f.stop, ...words, f.dont].join(" ");
+    return [...words, ...(judgement.verdict === "stop" ? [f.stillStop] : [])].join(" ");
   };
   return language ? say(language) : `${say("en")} ${say("hi")}`;
 }

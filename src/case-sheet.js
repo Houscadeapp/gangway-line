@@ -1,6 +1,6 @@
 // What the caller has said so far, and what it means. Fixed rules decide here, not the
 // model: the model only fills in the sheet, and the same sheet always gives the same answer.
-import { COPY, agentByKey, describe, findByName, findByNumber, soundsLike, standingOf } from "./register.js";
+import { COPY, agentByKey, describe, findByName, findByNumber, longDate, soundsLike, standingOf } from "./register.js";
 import { sayDigits } from "./spoken.js";
 
 /** The facts the model may write down. Each value outside these lists is refused. */
@@ -34,8 +34,13 @@ export const VERDICT_LINES = {
 };
 
 export class CaseSheet {
-  constructor({ today }) {
+  /**
+   * :param canPhone: Whether the line may phone the office of a licence, given its key.
+   */
+  constructor({ today, canPhone = () => false }) {
     this.today = today;
+    this.canPhone = canPhone;
+    this.office = null;
     this.facts = {};
     this.agency = null;
     this.matches = [];
@@ -86,6 +91,16 @@ export class CaseSheet {
     this.lookup = { by: "name", vague: Boolean(found.vague), found: found.matches.length, more: found.more };
   }
 
+  /** Where the agency's licence stands today, or null before one is found. */
+  standing() {
+    return this.agency ? standingOf(this.agency, this.today) : null;
+  }
+
+  /** The line phoned the agency's office, and this is what came of it. */
+  officeSaid({ key, outcome, person }) {
+    this.office = { key, outcome, person };
+  }
+
   signs() {
     const f = this.facts;
     const out = [];
@@ -102,6 +117,13 @@ export class CaseSheet {
       add(this.lookup.typed ? "stop" : "care", "licence-not-found", `Licence number ${sayDigits(this.lookup.digits)} is not in our copy of the official list.`);
     } else if (this.lookup?.by === "name" && !this.lookup.vague && !this.lookup.found) {
       add("care", "name-not-found", "No agency with that name is in our copy of the official list. The name may have been misheard, so ask for the licence number.");
+    }
+    if (this.office && this.office.key === this.agency?.key) {
+      const { say_name: name } = describe(this.agency, this.today);
+      const { outcome, person } = this.office;
+      if (outcome === "person_unknown") add("stop", "office-person", `We phoned the office of ${name}. They said nobody called ${person} works there.`);
+      if (outcome === "job_not_theirs") add("stop", "office-job", `We phoned the office of ${name}. They said this job is not theirs.`);
+      if (outcome === "not_sure" || outcome === "no_answer") add("care", "office-unclear", `We phoned the office of ${name} and did not get a clear answer.`);
     }
     if (f.gave_no_licence) add("care", "no-licence", "An agency needs a licence, called an RPSL, to recruit seafarers in India. The one exception is the owner of an Indian ship hiring for its own ship.");
     if (f.money_asked === "yes") {
@@ -152,11 +174,20 @@ export class CaseSheet {
       warning_signs: signs,
       ask_next: next ?? (verdict === "stop"
         ? "Offer to write a complaint they can send to the government helpline."
-        : "Tell them to contact the agency with the details on the official list, and to get the ship's name and the agreement in writing."),
+        : this.agency && !this.office && this.canPhone(this.agency.key)
+          ? "Offer to phone the agency's office, ask if this person works there and if the job is theirs, and call the caller back. If they agree, ask for the person's name and the job, then use phone_office."
+          : "Tell them to contact the agency with the details on the official list, and to get the ship's name and the agreement in writing."),
       ...(this.agency && standingOf(this.agency, this.today) === "valid"
-        ? { must_say: "A valid licence does not prove that the person who contacted them works there." } : {}),
+        ? { must_say: this.mustSay() } : {}),
       list_date: COPY.dateText,
     };
+  }
+
+  mustSay() {
+    const test = this.agency.test ? "This is a pretend agency for testing. It is not on the official list. " : "";
+    return test + (this.office?.key === this.agency.key && this.office.outcome === "confirmed"
+      ? `The office said ${this.office.person} works there and the job is theirs. That is one person's word on the phone, so they still should not pay anyone for the job.`
+      : "A valid licence does not prove that the person who contacted them works there.");
   }
 
   /** The verdict in the line's own words, the first time the answer is stop. Otherwise null. */
@@ -177,8 +208,12 @@ export class CaseSheet {
       `Agency or person: ${f.agent_name || "[name]"}`,
       `Licence number they gave: ${f.licence_number || (f.gave_no_licence ? "they gave none" : "[number, or none]")}`,
     ];
-    if (agency) lines.push(`On the official list (copy of ${COPY.dateText}): ${agency.agency}, ${agency.licence}, ${agency.say_status}`);
+    if (agency?.test) lines.push(`This is a test: ${agency.agency} is a pretend agency`);
+    else if (agency) lines.push(`On the official list (copy of ${COPY.dateText}): ${agency.agency}, ${agency.licence}, ${agency.say_status}`);
     else if (this.lookup?.by === "number" && !this.lookup.found && !this.lookup.unreadable) lines.push(`On the official list (copy of ${COPY.dateText}): not found`);
+    if (["person_unknown", "job_not_theirs"].includes(this.office?.outcome)) {
+      lines.push(`The agency's office, asked by phone on ${longDate(this.today)}: ${this.office.outcome === "person_unknown" ? `nobody called ${this.office.person} works there` : "this job is not theirs"}`);
+    }
     lines.push(
       `Date: ${when || "[date]"}`,
       `Money asked for: ${f.money_asked === "no" ? "none" : f.amount || (f.money_asked === "yes" ? "yes, amount [amount]" : "[amount, or none]")}`,

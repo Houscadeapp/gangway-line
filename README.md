@@ -10,7 +10,29 @@ Fake agents promise jobs at sea and ask for money first. The people they target 
 2. The line looks it up in a copy of the official list: 1,004 licences, valid and not valid. Speech recognition often misspells names ("cinergy marine"), so it matches by sound, then **asks which agency was meant**. It never reports a guess as found.
 3. It asks one question at a time: was money asked for, what for, which papers.
 4. If there is a reason to stop, the caller hears it at once.
-5. It can write a complaint. The caller gets a 9-digit code to read and copy it on the line's website. Nothing is sent for them.
+5. If the licence is valid, it can **phone the agency's own office**, ask if that person works there and if the job is theirs, and call the seafarer back with the answer.
+6. It can write a complaint. The caller gets a 9-digit code to read and copy it on the line's website. Nothing is sent for them.
+
+## The office check
+
+A valid licence does not prove that the person on WhatsApp works for that agency. Only the agency can answer that, so the line asks them.
+
+```
+Seafarer's call ──"yes, please ask them"── hangs up
+        │
+Call to the office:  Is this the right office?  Does Rahul work there?
+        │            Is this job yours?  Reads the answers back: is that right?
+        │
+Call back to the seafarer: "Stop. They said nobody called Rahul works there."
+```
+
+- **A "no" counts at once. A "yes" counts only after it is read back,** and even then the seafarer is told it is one person's word and not to pay.
+- **The office always hears that an AI is calling,** and can answer by voice or with keys 1, 2 and 3. It is never told who the seafarer is.
+- **The line phones only offices you list** in `CHECK_OFFICES`, after they agree. It never uses a number from a caller or an agent, because a fake agent would give their own.
+- **It is hard to misuse.** It calls back only the number the seafarer called from, only to the countries you allow, and only if they said yes. It will not read a message or a phone number out to an office. It phones offices from 10 am to 6 pm, Monday to Saturday, at most 10 a day and twice for one office, and an office can ask never to be called again.
+- **Nobody is left waiting.** Voicemail, no answer or a failed call still ends in a call back. A missed call back is tried once more.
+
+Rules on automated calls differ by country. Twilio's [India guidelines](https://www.twilio.com/en-us/guidelines/in/voice) ask for the recipient's consent. Check the rules where you are before adding a real office.
 
 ## Fixed rules decide, not the AI
 
@@ -30,6 +52,7 @@ Caller ── Twilio number ── Conversation Relay (speech to text, text to s
        agent.js: Claude, three tools          phrases.js: fixed words,
                      │                         work without the model
        case-sheet.js: the rules ── register.js: the licence list
+       desk.js: the office's answers ── office-checks.js: who to phone, and when
                      │
        guard.js: last check before words are spoken
 ```
@@ -44,7 +67,7 @@ Caller ── Twilio number ── Conversation Relay (speech to text, text to s
 
 ## Privacy
 
-The line keeps no recording and no transcript, and its own log has no phone numbers and none of the caller's words. Complaint drafts stay in memory for 24 hours. Twilio and Anthropic process what is said, under their own terms.
+The line keeps no recording and no transcript, and its own log has no phone numbers and none of the caller's words. Complaint drafts stay in memory for 24 hours. If a seafarer asks for an office check, their number and case stay in memory until the line has called them back. A restart clears everything. Twilio and Anthropic process what is said, under their own terms.
 
 ## Try it on your computer
 
@@ -58,6 +81,8 @@ npm run phone
 
 `npm run phone` starts a private copy of the line and a pretend phone. Type what the caller says, or keys such as `162077#`. Without `ANTHROPIC_API_KEY` in `.env`, only the keypad works.
 
+To try the office check, say you were contacted by "Blue Harbour Test Agency" (licence number 9000009). It is a pretend agency that exists only for tests. Agree to the check and type `bye`. You then play the office, and after that the seafarer again.
+
 The tests make whole calls through the real Twilio kit and the real Claude library. Twilio's side and Claude's answers are played by the tests.
 
 ## Put it on a real number
@@ -67,6 +92,8 @@ The tests make whole calls through the real Twilio kit and the real Claude libra
 3. Set the values in [.env.example](.env.example) in your host's settings.
 4. Set your number's "A call comes in" webhook to `https://YOUR-ADDRESS/twiml`, method POST.
 
+To use the office check, add `CHECK_OFFICES`. `TEST=+12025550199` makes the pretend agency's phone ring at a number of yours. In the Twilio Console, allow voice calls to the countries you need and no others.
+
 ## The licence list
 
 The data is a dated copy of the [list published by the Directorate General of Maritime Administration](https://dgma.gov.in/crew-division/list-of-valid-invalid-temporarily-suspended-rpsl). The line says the date when a number is not found. To refresh it, save the page and run `node tools/build-register.mjs`; the file explains how.
@@ -75,4 +102,4 @@ This project is independent. It is not run by, or connected to, the Government o
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). Licence parsing and the list come from our own [Gangway Check](https://github.com/Houscadeapp/gangway-check); the phone line, name matching by sound, case sheet and call handling are new.
+MIT. See [LICENSE](LICENSE). Licence parsing and the list come from our own [Gangway Check](https://github.com/Houscadeapp/gangway-check); the phone line, name matching by sound, case sheet, office check and call handling are new.

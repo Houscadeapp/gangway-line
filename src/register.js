@@ -2,7 +2,7 @@
 // spoken. A name that only sounds alike is never reported as found: the caller is asked.
 import { COPY_DATE, ROWS, SOURCE_URL } from "./register-data.js";
 import { REGIONS, licenceKey } from "./licence.js";
-import { closeness, digitsIn, nameWords, sayLicence, sayName, soundKey } from "./spoken.js";
+import { closeness, digitsIn, nameWords, sayDigits, sayLicence, sayName, soundKey } from "./spoken.js";
 
 /** Today's date in India, as YYYY-MM-DD. */
 export function todayInIndia() {
@@ -15,10 +15,12 @@ export function longDate(iso) {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${iso}T00:00:00Z`));
 }
 
-const AGENTS = ROWS.map(([key, licence, agency, place, issued, validTo, status]) => {
+function agentFrom([key, licence, agency, place, issued, validTo, status]) {
   const words = nameWords(agency);
   return { key, licence, agency, place, issued, validTo, status, words, joined: words.join("") };
-});
+}
+
+const AGENTS = ROWS.map(agentFrom);
 const BY_KEY = new Map(AGENTS.map((a) => [a.key, a]));
 
 // "MARINE" is in hundreds of names and says little. Each word counts for more the fewer
@@ -27,6 +29,19 @@ const SEEN = new Map();
 for (const a of AGENTS) for (const w of new Set(a.words)) SEEN.set(w, (SEEN.get(w) ?? 0) + 1);
 const SOUNDS = new Map([...SEEN.keys()].map((w) => [w, soundKey(w)]));
 const weight = (word) => Math.log(1 + AGENTS.length / (SEEN.get(word) ?? 1));
+
+/** A pretend agency, for trying the office call without troubling a real one. */
+export const TEST_KEY = "MUM-9000009";
+export function addTestAgency() {
+  if (BY_KEY.has(TEST_KEY)) return;
+  const agent = { ...agentFrom([TEST_KEY, "TEST 9000009", "BLUE HARBOUR TEST AGENCY", "Mumbai", "2026-12-01", "2027-12-31", "valid"]), test: true };
+  AGENTS.push(agent);
+  BY_KEY.set(TEST_KEY, agent);
+  for (const w of new Set(agent.words)) {
+    SEEN.set(w, (SEEN.get(w) ?? 0) + 1);
+    SOUNDS.set(w, soundKey(w));
+  }
+}
 
 export const COPY = { date: COPY_DATE, dateText: longDate(COPY_DATE), source: SOURCE_URL, total: AGENTS.length };
 
@@ -47,7 +62,8 @@ export function describe(agent, today) {
   const standing = standingOf(agent, today);
   return {
     licence: agent.licence, key: agent.key, agency: agent.agency, place: agent.place, standing,
-    say_name: sayName(agent.agency), say_licence: sayLicence(agent.key), say_status: MEANING[standing](agent),
+    say_name: sayName(agent.agency), say_licence: agent.test ? `test number ${sayDigits(agent.key.split("-")[1])}` : sayLicence(agent.key), say_status: MEANING[standing](agent),
+    ...(agent.test ? { test: true } : {}),
   };
 }
 

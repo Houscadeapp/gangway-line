@@ -1,5 +1,6 @@
 // The conversation. Claude listens, writes facts on the case sheet and puts the answer
-// into words. The sheet decides, and the line speaks a "stop" itself.
+// into words. The sheet decides, and the line speaks a "stop" itself. The same loop runs the
+// call to an agency's office, with the tools in desk.js.
 import { FIELDS } from "./case-sheet.js";
 import { guarded } from "./guard.js";
 import { COPY } from "./register.js";
@@ -26,6 +27,21 @@ export const TOOLS = [
         what_happened: { type: "string", description: "What happened, in English, in the first person, using only what the caller said." },
         when: { type: "string", description: "The date or time they gave." },
         contact: { type: "string", description: "How the agent contacted them, such as WhatsApp, with the number if they gave it." },
+      },
+    },
+  },
+  {
+    name: "phone_office",
+    eager_input_streaming: true,
+    description: "Agree to phone the agency's office after this call, ask if the person works there and if the job is theirs, and call the caller back with the answer. Use it only when the caller has said yes to both calls. The office is told the person's name and the job, never who the caller is.",
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["person_name", "job", "caller_agreed"],
+      properties: {
+        person_name: { type: "string", description: "The name of the person who contacted the caller. A name only." },
+        job: { type: "string", description: "The job in a few plain words, such as \"second officer on an oil tanker\". No phone numbers and no story." },
+        caller_agreed: { type: "boolean", description: "true if the caller said yes to the line phoning the office and calling them back on this number." },
       },
     },
   },
@@ -64,7 +80,8 @@ Facts you may use:
 - Only an agency with a valid licence, called an R P S L, may recruit seafarers in India. The one exception is the owner of an Indian ship hiring for its own ship.
 - Seafarers do not pay to be recruited or placed. Their own medical certificate, C D C and passport can be their cost.
 - The government's 24-hour helpline for seafarers, e-Navik, is free in India on 1 8 0 0, 8 8 9, 7 7 6 8. From outside India, call plus 1, 8 8 8, 9 8 8, 0 2 5 6. A complaint about an agency can be made up to three years after what happened.
-- You cannot find jobs, contact an agency, get money back, or send a complaint for the caller. Say so plainly if asked. If someone is in danger, tell them to call the police or the helpline now.
+- When the result tells you to offer it, you can phone the agency's office through phone_office. That happens after this call. If the caller asks for it and the tool refuses, tell them the reason in plain words.
+- You cannot find jobs, get money back, or send a complaint for the caller. Say so plainly if asked. If someone is in danger, tell them to call the police or the helpline now.
 
 Lines that start with "Line note:" come from the phone system, not the caller.`;
 
@@ -74,14 +91,57 @@ function forHistory(content) {
   return cut < 0 ? content : content.filter((b, i) => i >= cut || !["thinking", "redacted_thinking", "tool_use"].includes(b.type));
 }
 
-/** One phone call's conversation with Claude. The history is only ever added to. */
+/**
+ * What Claude can do on a call with a seafarer.
+ *
+ * :param phoneOffice: Called with {person, job}. Returns {ok, reason}.
+ */
+export function seafarerBrain({ sheet, saveComplaint, phoneOffice }) {
+  return {
+    system: SYSTEM,
+    tools: TOOLS,
+    // If the "stop" was not heard, it is said again.
+    unheard: () => { sheet.saidStop = false; },
+    run({ name, input }, conversation) {
+      if (name === "update_case") {
+        const result = sheet.update(input);
+        const line = result.ok ? sheet.verdictLine(result, conversation.language) : null;
+        return { result: line ? { ...result, already_said: line } : result, line };
+      }
+      if (name === "write_complaint") {
+        const what = typeof input?.what_happened === "string" ? input.what_happened.trim() : "";
+        if (what.length < 15) return { result: { ok: false, reason: "Ask the caller what happened first." } };
+        const text = (v) => (typeof v === "string" ? v.slice(0, 200) : "");
+        return { result: { ok: true, ...saveComplaint(sheet.complaint({ what_happened: what.slice(0, 2000), when: text(input.when), contact: text(input.contact) })) } };
+      }
+      if (name === "phone_office") {
+        if (input?.caller_agreed !== true) return { result: { ok: false, reason: "Ask the caller first if the line may phone the office and call them back on this number." } };
+        const { ok, reason } = phoneOffice({ person: input.person_name, job: input.job });
+        return { result: ok
+          ? { ok, note: "Agreed. The line phones the office as soon as this call ends, then calls them back, usually within a few minutes. Tell them to hang up when they are ready and keep the phone near. Until then they should not pay or send papers." }
+          : { ok, reason } };
+      }
+      if (name === "end_call") {
+        conversation.wantsToEnd = true;
+        return { result: { ok: true, note: "The call ends after your words. Say goodbye if you have not." } };
+      }
+      return { result: { ok: false, reason: "There is no such tool." } };
+    },
+  };
+}
+
+/** One conversation with Claude. The history is only ever added to. */
 export class Conversation {
-  constructor({ client, model, sheet, saveComplaint, log = () => {} }) {
-    Object.assign(this, { client, model, sheet, saveComplaint, log });
+  /**
+   * :param brain: {system, tools, run(call, conversation), unheard}. run returns
+   *   {result, line, enough}: line is said at once, and enough ends the turn there.
+   */
+  constructor({ client, model, brain, today, log = () => {} }) {
+    Object.assign(this, { client, model, brain, log });
     this.messages = [];
-    this.notes = [`today is ${sheet.today}.`];
+    this.notes = [`today is ${today}.`];
     this.language = null;
-    this.verdictLine = null;
+    this.spokenLine = null;
     this.wantsToEnd = false;
   }
 
@@ -94,8 +154,13 @@ export class Conversation {
   cutShort(heard) {
     const words = String(heard ?? "").trim();
     this.note(words ? `the caller cut in. The last thing they heard you say was: "${words}"` : "the caller cut in before hearing your last answer.");
-    // If the "stop" was not heard, it is said again.
-    if (this.verdictLine && !words.includes(this.verdictLine.slice(0, 12))) this.sheet.saidStop = false;
+    if (this.spokenLine && !words.includes(this.spokenLine.slice(0, 12))) this.brain.unheard?.();
+  }
+
+  /** Keep to the language being spoken. "Ok" or "yes" alone is not a change of language. */
+  hears(words) {
+    const short = words.trim().split(/\s+/).length <= 2 && !/[\u0900-\u097F]/.test(words);
+    if (!short || !this.language) this.language = languageOf(words);
   }
 
   request() {
@@ -103,33 +168,14 @@ export class Conversation {
     return {
       model: this.model,
       max_tokens: 4000,
-      system: SYSTEM,
-      tools: TOOLS,
+      system: this.brain.system,
+      tools: this.brain.tools,
       messages: this.messages,
       cache_control: { type: "ephemeral" },
       output_config: { effort: "low" },
       // If a safety check declines a turn, another model answers it in the same request.
       ...(guardedModel ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {}),
     };
-  }
-
-  runTool({ name, input }) {
-    if (name === "update_case") {
-      const result = this.sheet.update(input);
-      const line = result.ok ? this.sheet.verdictLine(result, this.language) : null;
-      return { result: line ? { ...result, already_said: line } : result, line };
-    }
-    if (name === "write_complaint") {
-      const what = typeof input?.what_happened === "string" ? input.what_happened.trim() : "";
-      if (what.length < 15) return { result: { ok: false, reason: "Ask the caller what happened first." } };
-      const text = (v) => (typeof v === "string" ? v.slice(0, 200) : "");
-      return { result: { ok: true, ...this.saveComplaint(this.sheet.complaint({ what_happened: what.slice(0, 2000), when: text(input.when), contact: text(input.contact) })) } };
-    }
-    if (name === "end_call") {
-      this.wantsToEnd = true;
-      return { result: { ok: true, note: "The call ends after your words. Say goodbye if you have not." } };
-    }
-    return { result: { ok: false, reason: "There is no such tool." } };
   }
 
   /**
@@ -139,9 +185,9 @@ export class Conversation {
    * :param signal: Aborted when the caller cuts in or hangs up.
    */
   async* reply(words, signal) {
-    this.language = languageOf(words);
+    this.hears(words);
     this.wantsToEnd = false;
-    this.verdictLine = null;
+    this.spokenLine = null;
     this.messages.push({
       role: "user",
       content: [...this.notes.map((n) => ({ type: "text", text: `Line note: ${n}` })), { type: "text", text: words }],
@@ -190,11 +236,13 @@ export class Conversation {
         return;
       }
       const lines = [];
+      let done = false;
       const results = calls.map((call) => {
-        const { result, line } = this.runTool(call);
+        const { result, line, enough = false } = this.brain.run(call, this);
+        done ||= enough;
         if (line) {
           lines.push(line);
-          this.verdictLine = line;
+          this.spokenLine = line;
         }
         return { type: "tool_result", tool_use_id: call.id, content: JSON.stringify(result), ...(result.ok ? {} : { is_error: true }) };
       });
@@ -204,7 +252,7 @@ export class Conversation {
         spoken = true;
         yield `${line} `;
       }
-      if (this.wantsToEnd && spoken) return;
+      if (done || (this.wantsToEnd && spoken)) return;
     }
     throw new Error("Too many steps in one turn");
   }

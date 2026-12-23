@@ -3,7 +3,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { createServer } from "node:http";
 import { startLine } from "../src/server.js";
-import { SimulatedCall } from "../tools/twilio-sim.mjs";
+import { PretendTwilio, SimulatedCall } from "../tools/twilio-sim.mjs";
 
 // Every test starts its own line, and each one listens for the program being stopped.
 process.setMaxListeners(50);
@@ -51,7 +51,9 @@ export async function fakeClaude(script) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
-    problems.push(...checkRequest(body, requests.at(-1)));
+    // Several conversations can run at once. Each is known by its first message and prompt.
+    const own = (r) => JSON.stringify(r.messages[0]) === JSON.stringify(body.messages[0]) && r.system === body.system;
+    problems.push(...checkRequest(body, requests.findLast(own)));
     requests.push(body);
     const last = body.messages.at(-1).content;
     const results = last.filter((b) => b.type === "tool_result").map((b) => JSON.parse(b.content));
@@ -99,7 +101,7 @@ const freePort = () => new Promise((resolve) => {
   const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
 
-export const FAST = { fillerMs: 400, stuckMs: 1200, keypadMs: 250, idleMs: 60_000, callMs: 600_000, liveCalls: 5, callsPerDay: 100 };
+export const FAST = { fillerMs: 400, stuckMs: 1200, keypadMs: 250, idleMs: 60_000, callMs: 600_000, liveCalls: 5, callsPerDay: 100, checksPerDay: 10, checksPerOffice: 2, checksPerCaller: 3, callDelayMs: 10, retryMs: 40, callbackCountries: ["+91", "+1"] };
 
 /** Start a line for one test, with a pretend Claude if a script is given. */
 export async function testLine(t, script, options = {}) {
@@ -108,15 +110,16 @@ export async function testLine(t, script, options = {}) {
   const logs = [];
   const line = await startLine({ client: claude?.client ?? null, port, host: "127.0.0.1", today: () => "2026-12-23", log: (what, data) => logs.push({ what, ...data }), ...options, limits: { ...FAST, ...options.limits } });
   const open = [];
+  const twilio = new PretendTwilio(line.voiceChannel, { port, domain: DOMAIN, authToken: process.env.TWILIO_AUTH_TOKEN, accountSid: process.env.TWILIO_ACCOUNT_SID });
   const call = (more = {}) => {
     const c = new SimulatedCall({ port, domain: DOMAIN, authToken: process.env.TWILIO_AUTH_TOKEN, accountSid: process.env.TWILIO_ACCOUNT_SID, ...more });
     open.push(c);
     return c;
   };
   t.after(async () => {
-    for (const c of open) c.ws?.terminate();
+    for (const c of [...open, ...twilio.placed]) c.ws?.terminate();
     await line.stop();
     claude?.close();
   });
-  return { ...line, call, claude, logs, port };
+  return { ...line, call, claude, logs, port, twilio };
 }
